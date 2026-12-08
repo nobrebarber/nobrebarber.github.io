@@ -12,7 +12,7 @@
 <link rel="icon" href="logo.webp">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Kaushan+Script&family=Oswald:wght@400;500;700&family=Barlow:wght@400;500;600;700&display=swap">
-<link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="style.css?v=2">
 </head>
 <body>
 
@@ -29,7 +29,7 @@
     <h1 class="load" style="--i:2">Agenda de<span>fim de ano</span></h1>
     <p class="load" style="--i:3">Escolhe o dia e o horário, paga o sinal no Pix e pronto: tua cadeira está garantida.</p>
     <div class="chips load" style="--i:4"><span class="chip">22, 23, 29 e 30 de dezembro</span><span class="chip">Das 06:30 às 23:10</span><span class="chip">Sinal de R$ 10 no Pix</span></div>
-    <div class="active-bar load" id="activeBar" hidden><div><b id="activeTxt">Você tem um horário segurado</b><small id="activeSub"></small></div><button type="button" id="activeGo">Ver</button></div>
+    <div class="meus" id="activeBar" hidden></div>
     <div class="notice" id="setupNotice" hidden><b>Site ainda não ligado na planilha.</b> Falta colar a URL do App da Web em <code>API_URL</code>, no <code>config.js</code>.</div>
   </div>
 </header>
@@ -130,6 +130,6 @@
 <!-- Biblioteca pequena que desenha o QR Code -->
 <script src="qrcode.min.js"></script>
 <script src="config.js"></script>
-<script src="app.js?v=3"></script>
+<script src="app.js?v=4"></script>
 </body>
 </html>

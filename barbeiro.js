@@ -5,6 +5,7 @@
  *  de cada dia separadas em Manhã / Tarde / Noite, com botões de
  *  Cancelar, WhatsApp do cliente e "Enviar lista do período".
  *  "Lembrar clientes" mostra quem está PAGO no dia escolhido.
+ *  Cliente com 2 horários (mesmo WhatsApp) ganha a etiqueta "2 horários".
  *  Cancelados e expirados não aparecem aqui (continuam na planilha).
  *  Tudo que tem nome e telefone só vem do servidor com o PIN certo.
  * ============================================================ */
@@ -139,6 +140,21 @@
     }).join('');
   }
 
+  // Horários ativos do mesmo cliente (mesmo WhatsApp), em todos os dias, em ordem
+  function porHora(a, b) { return Number(a.dia.split('/')[0]) - Number(b.dia.split('/')[0]) || minutos(a.horario) - minutos(b.horario); }
+  function zap(r) { return String(r.whats || '').replace(/\D/g, ''); }
+  function doCliente(r) { return dados.reservas.filter(function (x) { return ativo(x) && (x.id === r.id || (zap(r) && zap(x) === zap(r))); }).sort(porHora); }
+  function varios(lista) { return lista.some(function (x) { return x.nome !== lista[0].nome; }); }   // mesmo WhatsApp, nomes diferentes (pai e filho)
+  var etiquetaAberta = {};   // etiquetas "2 horários" abertas, pelo id da reserva
+  function etiqueta(r) {
+    var l = doCliente(r); if (l.length < 2) return '';
+    var aberta = !!etiquetaAberta[r.id], nomes = varios(l);
+    return '<button type="button" class="dois" data-dois="' + esc(r.id) + '" aria-expanded="' + aberta + '">' + l.length + ' horários</button>' +
+      '<div class="dois-lista"' + (aberta ? '' : ' hidden') + '>' + l.map(function (x) {
+        return '<div>' + diaSemana(x.dia) + ', ' + esc(x.dia) + ' às ' + esc(x.horario) + (nomes ? ' · ' + esc(x.nome) : '') + '</div>';
+      }).join('') + '</div>';
+  }
+
   function cartao(r) {
     var st = ROTULO[r.status] || r.status;
     if (r.status === 'PENDENTE') st += ' · libera às ' + hora(r.expiraEm);
@@ -146,7 +162,7 @@
     return '<article class="item ' + esc(r.status) + '">' +
       '<div class="item-top"><span class="h">' + esc(r.horario) + '</span><span class="n">' + esc(r.nome) + '</span></div>' +
       '<div class="svcn">' + esc(r.servico) + '</div>' +
-      '<span class="st ' + esc(r.status) + '">' + esc(st) + '</span>' +
+      '<span class="st ' + esc(r.status) + '">' + esc(st) + '</span>' + etiqueta(r) +
       '<div class="vals"><div><span>Total</span>' + brl(r.total) + '</div><div><span>Sinal</span>' + brl(r.sinal) + '</div><div class="falta"><span>Falta pagar</span>' + brl(r.falta) + '</div></div>' +
       '<div class="acoes">' +
       '<a class="btn wa" href="' + linkCliente(r) + '" target="_blank" rel="noopener">WhatsApp</a>' +
@@ -189,9 +205,14 @@
     var p = dia.split('/'), agora = Date.now() + dados.relogio - 3 * 3600000;
     return Date.UTC(ANO, Number(p[1]) - 1, Number(p[0])) / 86400000 - Math.floor(agora / 86400000);
   }
-  function linkLembrete(r) {   // r.whats já vem da planilha com o 55 na frente
-    var n = diasAte(r.dia), quando = n === 1 ? 'amanhã, ' : n === 0 ? 'hoje, ' : 'no dia ';
-    var msg = 'Oi, ' + r.nome + '! Lembrando do seu horário ' + quando + r.dia + ' às ' + r.horario + ', na Nobre Barber (' + r.servico + '). Qualquer coisa é só chamar aqui!';
+  // Recebe os horários do cliente no dia: um (mensagem normal) ou mais (uma mensagem só com todos)
+  function linkLembrete(g) {   // whats já vem da planilha com o 55 na frente
+    var r = g[0], n = diasAte(r.dia), quando = n === 1 ? 'amanhã, ' : n === 0 ? 'hoje, ' : 'no dia ', msg;
+    if (g.length === 1) msg = 'Oi, ' + r.nome + '! Lembrando do seu horário ' + quando + r.dia + ' às ' + r.horario + ', na Nobre Barber (' + r.servico + '). Qualquer coisa é só chamar aqui!';
+    else {
+      var nomes = varios(g), horas = g.map(function (x) { return 'às ' + x.horario + ' (' + (nomes ? x.nome + ', ' : '') + x.servico + ')'; });
+      msg = 'Oi, ' + r.nome + '! Lembrando dos seus ' + g.length + ' horários ' + quando + r.dia + ', na Nobre Barber: ' + horas.slice(0, -1).join(', ') + ' e ' + horas[horas.length - 1] + '. Qualquer coisa é só chamar aqui!';
+    }
     return 'https://wa.me/' + encodeURIComponent(r.whats) + '?text=' + encodeURIComponent(msg);
   }
   function renderLembretes() {
@@ -200,18 +221,25 @@
     $('lembrar').hidden = n0 < 0;   // dia que já passou não tem lembrete
     if (n0 < 0) return;
     var lista = dados.reservas.filter(function (r) { return r.dia === dia && r.status === 'PAGO'; })
-      .sort(function (a, b) { return minutos(a.horario) - minutos(b.horario); });
-    function marcado(r) { return r.lembrado || lembFeito[r.id] || lembSalvando[r.id]; }
+      .sort(porHora)
+      .reduce(function (grupos, r) {   // mesmo WhatsApp no mesmo dia = um grupo = uma mensagem
+        var g = grupos.filter(function (x) { return zap(r) && zap(x[0]) === zap(r); })[0];
+        if (g) g.push(r); else grupos.push([r]);
+        return grupos;
+      }, []);
+    function marcado(g) { return g.every(function (r) { return r.lembrado || lembFeito[r.id] || lembSalvando[r.id]; }); }
     var n = lista.filter(marcado).length;
     $('lembrarTitulo').textContent = 'Lembrar clientes do dia ' + dia + (n0 === 1 ? ' (amanhã)' : n0 === 0 ? ' (hoje)' : '');
     $('lembrar').classList.toggle('falta', n < lista.length);
     $('lembrarResumo').textContent = lista.length ? n + ' de ' + lista.length + (lista.length === 1 ? ' lembrado' : ' lembrados') : 'Nenhum cliente ainda';
-    $('lembrarLista').innerHTML = lista.map(function (r) {
-      var ok = marcado(r);
-      return '<div class="lemb-item"><div class="item-top"><span class="h">' + esc(r.horario) + '</span><span class="n">' + esc(r.nome) + '</span></div>' +
-        '<div class="svcn">' + esc(r.servico) + '</div>' +
-        (ok ? '<span class="lemb-ok">✓ Lembrado' + (lembSalvando[r.id] ? ' (salvando…)' : '') + '</span>' : '') +
-        '<a class="btn ' + (ok ? 'ghost' : 'wa') + '" href="' + linkLembrete(r) + '" target="_blank" rel="noopener" data-lembrar="' + esc(r.id) + '">' + (ok ? 'Enviar de novo' : 'Lembrar no WhatsApp') + '</a></div>';
+    $('lembrarLista').innerHTML = lista.map(function (g) {
+      var ok = marcado(g), salvando = g.some(function (r) { return lembSalvando[r.id]; });
+      return '<div class="lemb-item">' + g.map(function (r) {
+        return '<div class="item-top"><span class="h">' + esc(r.horario) + '</span><span class="n">' + esc(r.nome) + '</span></div>' +
+          '<div class="svcn">' + esc(r.servico) + '</div>';
+      }).join('') +
+        (ok ? '<span class="lemb-ok">✓ Lembrado' + (salvando ? ' (salvando…)' : '') + '</span>' : '') +
+        '<a class="btn ' + (ok ? 'ghost' : 'wa') + '" href="' + linkLembrete(g) + '" target="_blank" rel="noopener" data-lembrar="' + esc(g.map(function (r) { return r.id; }).join(',')) + '">' + (ok ? 'Enviar de novo' : 'Lembrar no WhatsApp') + '</a></div>';
     }).join('') || '<p class="vazio">Ninguém com sinal pago nesse dia.</p>';
   }
   function salvarLembrado(id) {
@@ -229,8 +257,9 @@
   function reenviarLembrados() { Object.keys(lembSalvando).forEach(salvarLembrado); }
   if ($('lembrarLista')) $('lembrarLista').addEventListener('click', function (e) {
     var a = e.target.closest('[data-lembrar]'); if (!a) return;   // o link abre o WhatsApp sozinho
-    var id = a.dataset.lembrar;
-    lembSalvando[id] = true; guardarLemb(); salvarLembrado(id);
+    var ids = a.dataset.lembrar.split(',');   // um ou mais horários na mesma mensagem
+    ids.forEach(function (id) { lembSalvando[id] = true; });
+    guardarLemb(); ids.forEach(salvarLembrado);
     setTimeout(renderLembretes, 300);   // espera o link abrir antes de redesenhar
   });
 
@@ -240,6 +269,13 @@
     diaSel = b.dataset.dia; render();
   });
   $('recarregar').addEventListener('click', function () { carregar(false); });
+
+  // Etiqueta "2 horários": abre e fecha
+  $('lista').addEventListener('click', function (e) {
+    var t = e.target.closest('[data-dois]'); if (!t) return;
+    var id = t.dataset.dois, abre = !etiquetaAberta[id];
+    etiquetaAberta[id] = abre; t.setAttribute('aria-expanded', abre); t.nextElementSibling.hidden = !abre;
+  });
 
   // Cancelar: toca uma vez, aparece "Toque de novo"; segundo toque cancela.
   var armado = null, armadoTimer = null;

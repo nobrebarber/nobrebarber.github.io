@@ -56,10 +56,20 @@ header.hero{margin-top:calc(-1 * env(safe-area-inset-top,0px));padding-top:calc(
 .chips{display:flex;flex-wrap:wrap;justify-content:center;gap:.45rem;margin-top:1rem}
 .chip{font-size:.78rem;padding:.3rem .7rem;border-radius:999px;border:1px solid rgba(225,162,49,.35);background:rgba(225,162,49,.07);color:var(--gold-hi);font-weight:600;letter-spacing:.02em}
 
-/* Aviso de reserva ativa */
-.active-bar{text-align:left;display:flex;align-items:center;gap:.8rem;justify-content:space-between;margin-top:1.2rem;padding:.8rem 1rem;border-radius:14px;border:1px solid var(--gold);background:rgba(225,162,49,.1)}
-.active-bar small{display:block;color:var(--muted)}
-.active-bar button{flex:none;border:0;background:var(--gold);color:var(--gold-ink);font-weight:700;padding:.55rem .9rem;border-radius:10px;cursor:pointer}
+/* "Seus horários" (até 2 reservas) */
+.meus{text-align:left;display:grid;gap:.6rem;margin-top:1.4rem}
+.meus h2{font-family:var(--display);text-transform:uppercase;font-weight:500;font-size:1.15rem;letter-spacing:.04em}
+.meu{padding:.8rem 1rem;border-radius:14px;border:1px solid var(--gold);background:rgba(225,162,49,.1)}
+.meu-top{display:flex;align-items:center;gap:.8rem;justify-content:space-between}
+.meu small{display:block;color:var(--muted)}
+.meu .meu-st{font-weight:700}
+.meu .PAGO{color:var(--ok)}
+.meu .PENDENTE{color:var(--warn)}
+.meu .EXPIRADO{color:#ff8a80}
+.meu-ver{flex:none;border:0;background:var(--gold);color:var(--gold-ink);font-weight:700;padding:.65rem .9rem;border-radius:10px;cursor:pointer}
+.meu-acoes{display:flex;gap:.5rem;margin-top:.7rem}
+.meu-acoes .btn{flex:1;width:auto;padding:.7rem .4rem;font-size:.88rem;text-align:center;line-height:1.2}
+.meu-acoes .btn.ghost{color:var(--gold-hi);border-color:var(--gold)}
 
 /* Passos */
 .step{padding-block:1.7rem;border-bottom:1px solid var(--line)}

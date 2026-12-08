@@ -8,6 +8,9 @@
  *    - cancelar                         POST {acao:"cancelar"}
  *    - consulta o status da reserva     GET  ?acao=status&id=...
  *
+ *  Cada cliente pode ter até 2 horários. O 2º só depois que o 1º estiver PAGO.
+ *  Quem manda nessa regra é o servidor (pelo WhatsApp); aqui o site só avisa antes.
+ *
  *  Preço, sinal, chave Pix e WhatsApp do barbeiro vêm do servidor.
  *  A URL da API fica no config.js.
  *  Plano B: se o servidor falhar ou demorar, aparece "Agendar pelo WhatsApp".
@@ -20,7 +23,9 @@
   var API_URL = CFG.API_URL || 'PREENCHER';
   var WHATSAPP_PLANO_B = CFG.WHATSAPP_PLANO_B || '';
 
-  var KEY = 'nobre-reserva-v2';        // onde a reserva fica salva no celular (v2: descarta QRs com a chave Pix antiga)
+  var KEY = 'nobre-reserva-v2';        // formato antigo (uma reserva só) e começo do nome das outras chaves
+  var KEY_LISTA = 'nobre-reservas-v3'; // lista de reservas deste celular
+  var MAX_HORARIOS = 2;                // máximo de horários ativos por cliente
   var ATUALIZA_AGENDA_MS = 20000;      // recarrega os horários a cada 20 s
   var ATUALIZA_STATUS_MS = 30000;      // confere o status da reserva a cada 30 s
   var TEMPO_LIMITE_MS = 35000;         // desiste de esperar o servidor depois disso
@@ -36,7 +41,9 @@
   var sel = { dia: null, servico: 'degrade', horario: null };
   var semResposta = null;              // horário que tentei reservar e a resposta se perdeu (pode já ser meu)
   try { localStorage.removeItem('nobre-reserva-v1'); } catch (e) { }  // apaga ticket antigo (QR com a chave Pix antiga)
-  var reserva = lerReserva();          // reserva deste celular (ou null)
+  var reservas = lerReservas();        // todas as reservas deste celular
+  var reserva = null;                  // a reserva aberta na tela do ticket (uma das de cima)
+  var reservando = false;              // pedido de reserva em andamento
 
   // ---------- Utilidades ----------
   function brl(v) { return 'R$ ' + Number(v).toFixed(2).replace('.', ','); }
@@ -58,17 +65,50 @@
   function diaDados(d) { return dados.dias.filter(function (x) { return x.dia === d; })[0]; }
 
   var tt;
-  function toast(t) { $('toastTxt').textContent = t; $('toast').classList.add('show'); clearTimeout(tt); tt = setTimeout(function () { $('toast').classList.remove('show'); }, 3600); }
+  function toast(t) { $('toastTxt').textContent = t; $('toast').classList.add('show'); clearTimeout(tt); tt = setTimeout(function () { $('toast').classList.remove('show'); }, Math.max(3600, t.length * 65)); }
 
-  // ---------- Guardar a reserva no celular ----------
-  // Assim, se o cliente fechar e abrir o link de novo, o ticket continua lá.
+  // ---------- Guardar as reservas no celular ----------
+  // Assim, se o cliente fechar e abrir o link de novo, os tickets continuam lá.
   // Nomes de status de versões antigas viram PAGO
   function normStatus(st) { return { 'COMPROVANTE ENVIADO': 'PAGO', 'CONFIRMADO': 'PAGO', 'PAGO - CONFERIR': 'PAGO' }[st] || st; }
-  function lerReserva() {
-    try { var r = JSON.parse(localStorage.getItem(KEY)) || null; if (r) r.status = normStatus(r.status); return r; } catch (e) { return null; }
+  function lerReservas() {
+    var lista = [], antiga = null;
+    try { lista = JSON.parse(localStorage.getItem(KEY_LISTA)) || []; } catch (e) { }
+    if (!Array.isArray(lista)) lista = [];
+    // Quem marcou no formato antigo: a reserva entra na lista. Só apaga a antiga depois de salvar a lista.
+    try { antiga = JSON.parse(localStorage.getItem(KEY)); } catch (e) { }
+    if (antiga && antiga.id) {
+      lista = lista.filter(function (r) { return r.id !== antiga.id; }).concat(antiga);
+      try { localStorage.setItem(KEY_LISTA, JSON.stringify(lista)); localStorage.removeItem(KEY); } catch (e) { }
+    }
+    lista.forEach(function (r) { r.status = normStatus(r.status); });
+    return lista;
   }
-  function salvarReserva() { try { if (reserva) localStorage.setItem(KEY, JSON.stringify(reserva)); else localStorage.removeItem(KEY); } catch (e) { } }
-  function reservaAtiva() { return reserva && ['PENDENTE', 'PAGO'].indexOf(reserva.status) >= 0 ? reserva : null; }
+  function salvarReservas() { try { localStorage.setItem(KEY_LISTA, JSON.stringify(reservas)); } catch (e) { } }
+  function porId(id) { return reservas.filter(function (r) { return r.id === id; })[0] || null; }
+  function removerReserva(id) {
+    reservas = reservas.filter(function (r) { return r.id !== id; });
+    if (reserva && reserva.id === id) reserva = null;
+    salvarReservas();
+  }
+  function emAberto(b) { return b.status === 'PENDENTE' || b.status === 'PAGO'; }
+  function inicioMs(b) { var p = b.dia.split('/'); return Date.UTC(ANO, Number(p[1]) - 1, Number(p[0]), 3, minutos(b.horario)); }  // Fortaleza = UTC-3
+  function jaPassou(b) { return inicioMs(b) + duracao() * 60000 <= agora(); }
+  // Horários que contam no limite: esperando Pix ou pagos, e que ainda não passaram
+  function ativas() { return reservas.filter(function (b) { return emAberto(b) && !jaPassou(b); }); }
+  // Por que o cliente não pode marcar outro agora ('' = pode)
+  function motivoBloqueio() {
+    vencerPendentes();
+    var l = ativas();
+    if (l.length >= MAX_HORARIOS) return 'Você já tem 2 horários marcados, que é o limite. Cancele um se quiser trocar.';
+    if (l.some(function (b) { return b.status === 'PENDENTE'; })) return 'Você tem um horário esperando o Pix. Paga ou cancela ele antes de marcar outro.';
+    return '';
+  }
+  function bloqueado() {
+    var m = motivoBloqueio(); if (!m) return false;
+    toast(m); conferirStatus();   // confere no servidor: o barbeiro pode ter cancelado um deles
+    return true;
+  }
 
   // ---------- Conversa com a API ----------
   // fetch com tempo limite: se o servidor travar, o site não fica esperando pra sempre
@@ -115,13 +155,13 @@
       if (!d.ok) throw new Error(d.erro || 'erro');
       relogio = d.agora - Date.now();
       if (!dados) esconderPlanoB();   // só some o aviso de "carregando devagar"; o de reserva com erro continua
-      dados = d; numeroBarbeiro();
+      dados = d; numeroBarbeiro(); vencerPendentes();
       if (!sel.dia) sel.dia = d.dias[0].dia;
       $('loading').hidden = true; $('content').hidden = false;
       // Se o horário escolhido foi ocupado enquanto o cliente pensava, desmarca
-      if (sel.horario && estadoHorario(sel.dia, sel.horario) !== 'livre') { sel.horario = null; toast('O horário que você escolheu acabou de ser ocupado. Escolhe outro.'); }
+      if (sel.horario && !reservando && estadoHorario(sel.dia, sel.horario) !== 'livre') { sel.horario = null; toast('O horário que você escolheu acabou de ser ocupado. Escolhe outro.'); }
       renderTudo();
-      if (reserva && reserva.sincronizar) enviarJaPaguei(); // "Já paguei" que não chegou (internet caiu)
+      ativas().forEach(function (b) { if (b.sincronizar) enviarJaPaguei(b.id); }); // "Já paguei" que não chegou (internet caiu)
     }).catch(function () {
       clearTimeout(lento);
       if (!dados) { $('loading').innerHTML = 'Não deu pra carregar os horários. Confere a internet e <button class="linkbtn" type="button" onclick="location.reload()">tenta de novo</button>.'; mostrarPlanoB(); }
@@ -129,9 +169,9 @@
   }
 
   // ---------- Agenda ----------
+  function minhaEm(dia, h) { return ativas().filter(function (b) { return b.dia === dia && b.horario === h; })[0]; }
   function estadoHorario(dia, h) {
-    var r = reservaAtiva();
-    if (r && r.dia === dia && r.horario === h) return 'meu';
+    if (minhaEm(dia, h)) return 'meu';
     var d = diaDados(dia);
     if ((d.passados || []).indexOf(h) >= 0) return 'passado';
     if (d.ocupados.indexOf(h) >= 0) return 'ocupado';
@@ -188,12 +228,12 @@
   $('slots').addEventListener('click', function (e) {
     var b = e.target.closest('.slot'); if (!b) return;
     var h = b.dataset.h, st = estadoHorario(sel.dia, h);
-    if (st === 'meu') { abrirTicket(); return; }
+    if (st === 'meu') { abrirTicket(minhaEm(sel.dia, h)); return; }
     if (st !== 'livre') {
       toast(st === 'reservando' ? 'Alguém está pagando o sinal desse horário. Tenta outro.' : st === 'passado' ? 'Esse horário já passou.' : 'Esse horário já está ocupado.');
       b.classList.remove('flash'); void b.offsetWidth; b.classList.add('flash'); return;
     }
-    if (reservaAtiva()) { toast('Você já tem um horário. Cancela ele antes de pegar outro.'); return; }
+    if (bloqueado()) return;
     sel.horario = sel.horario === h ? null : h; renderHorarios(); renderCta();
   });
 
@@ -214,7 +254,7 @@
 
   // ---------- Barra de baixo ----------
   function renderCta() {
-    var mostra = !!(dados && sel.horario); $('cta').classList.toggle('show', mostra); if (!mostra) return;
+    var mostra = !!(dados && sel.horario); $('cta').classList.toggle('show', mostra); if (!mostra || reservando) return;
     var i = infoDia(sel.dia), s = servicoPorId(sel.servico);
     $('sumL').textContent = i.curto + ', ' + i.num + ' dez · ' + sel.horario + ' · ' + s.nome;
     $('sumR').textContent = (s.preco <= s.sinal ? 'Pix ' : 'Sinal ') + brl(Math.min(s.sinal, s.preco));
@@ -222,12 +262,22 @@
     $('reserve').disabled = !!falta; $('reserve').textContent = falta || 'Reservar e pagar sinal';
   }
   $('reserve').addEventListener('click', function () {
-    var btn = this; if (btn.disabled) return;
-    btn.disabled = true; btn.innerHTML = '<span class="spin"></span>Segurando seu horário…';
+    var btn = this; if (btn.disabled || reservando || bloqueado()) return;
+    reservando = true; btn.disabled = true; btn.innerHTML = '<span class="spin"></span>Segurando seu horário…';
     var tentativa = sel.dia + ' ' + sel.horario;
-    apiPost({ acao: 'reservar', dia: sel.dia, horario: sel.horario, servico: sel.servico, nome: nome.value.trim(), whatsapp: whats.value })
+    var pedido = { acao: 'reservar', dia: sel.dia, horario: sel.horario, servico: sel.servico, nome: nome.value.trim(), whatsapp: whats.value };
+    // Se o "Já paguei" do 1º horário ainda não chegou no servidor, manda antes (senão ele recusa o 2º)
+    var atrasado = ativas().filter(function (b) { return b.sincronizar; })[0];
+    (atrasado ? enviarJaPaguei(atrasado.id) : Promise.resolve())
+      .then(function () {
+        var b = atrasado && porId(atrasado.id);
+        if (b && b.status !== 'PAGO') { reservando = false; renderCta(); return null; }   // perdeu o 1º: o aviso já apareceu
+        return apiPost(pedido);
+      })
       .then(function (r) {
-        semResposta = null;
+        if (!r) return;
+        reservando = false;
+        if (r.ok || semResposta === tentativa) semResposta = null;
         if (!r.ok) {
           toast(r.msg || 'Não deu pra reservar. Tenta de novo.');
           if (r.erro === 'servidor_ocupado' || r.erro === 'interno') mostrarPlanoB();
@@ -235,11 +285,13 @@
           renderCta(); carregarAgenda(); return;
         }
         esconderPlanoB();
-        reserva = r.reserva; reserva.status = normStatus(reserva.status); reserva.whatsappBarbeiro = r.whatsapp; reserva.instagram = dados.instagram;
-        salvarReserva(); sel.horario = null; renderTudo(); abrirTicket();
+        var nova = r.reserva; nova.status = normStatus(nova.status); nova.whatsappBarbeiro = r.whatsapp; nova.instagram = dados.instagram;
+        // Entra na lista; as expiradas e canceladas saem
+        reservas = reservas.filter(function (b) { return b.id !== nova.id && emAberto(b); }).concat(nova);
+        salvarReservas(); sel.horario = null; renderTudo(); abrirTicket(nova);
         carregarAgenda();
       })
-      .catch(function () { semResposta = tentativa; toast('O servidor não respondeu. Tenta de novo ou agenda pelo WhatsApp.'); mostrarPlanoB(); renderCta(); });
+      .catch(function () { reservando = false; semResposta = tentativa; toast('O servidor não respondeu. Tenta de novo ou agenda pelo WhatsApp.'); mostrarPlanoB(); renderCta(); });
   });
 
   // ---------- Pix: QR Code ----------
@@ -257,8 +309,8 @@
   var CIRC = 2 * Math.PI * 44; $('ringFg').style.strokeDasharray = CIRC;
   var timer = null, timerStatus = null;
 
-  function linkWhats() {
-    var b = reserva, i = infoDia(b.dia);
+  function linkWhats(b) {
+    var i = infoDia(b.dia);
     var valores = b.falta > 0
       ? 'Total ' + brl(b.total) + ' | Sinal pago ' + brl(b.sinal) + ' | Falta ' + brl(b.falta)
       : 'Paguei tudo no Pix: ' + brl(b.total);
@@ -272,22 +324,23 @@
   }
 
   // Mensagem pronta pra pedir cancelamento ao barbeiro (depois do "Já paguei" o sinal está com ele)
-  function linkCancelarWhats() {
-    var b = reserva, i = infoDia(b.dia);
+  function linkCancelarWhats(b) {
+    var i = infoDia(b.dia);
     var msg = 'Olá! Preciso CANCELAR meu horário na Nobre Barber.\n' +
       'Nome: ' + b.nome + '\n' +
       'Dia: ' + i.num + '/12 (' + i.longo + ') às ' + b.horario + ' | Serviço: ' + b.servico + '\n' +
       'Código: ' + b.id;
     return 'https://wa.me/' + ((dados && dados.whatsapp) || b.whatsappBarbeiro || '') + '?text=' + encodeURIComponent(msg);
   }
-  function blocoCancelarPago() {
+  function blocoCancelarPago(b) {
     return '<div class="cancel-box"><b>Precisa cancelar?</b>' +
       '<p>Como você já pagou o sinal, o cancelamento é feito com o barbeiro pelo WhatsApp. Avise o quanto antes: assim ele libera o horário e combina com você o que fazer com o sinal.</p>' +
-      '<a class="btn danger" href="' + linkCancelarWhats() + '" target="_blank" rel="noopener">Pedir cancelamento no WhatsApp</a></div>';
+      '<a class="btn danger" href="' + linkCancelarWhats(b) + '" target="_blank" rel="noopener">Pedir cancelamento no WhatsApp</a></div>';
   }
 
-  function abrirTicket() {
-    if (!reserva) return;
+  function abrirTicket(qual) {
+    if (!qual) return;
+    reserva = qual; desarmarCancelar();
     $('view-agenda').hidden = true; $('view-pix').hidden = false; window.scrollTo(0, 0);
     var b = reserva, i = infoDia(b.dia);
     $('info').innerHTML =
@@ -302,7 +355,7 @@
     $('pixCode').textContent = b.pix || '';
     $('copyBtn').hidden = !b.pix;
     desenharQR(b.pix);
-    $('paidBtn').href = linkWhats();
+    $('paidBtn').href = linkWhats(b);
     renderEstado();
     clearInterval(timer); timer = setInterval(tick, 1000); tick();
     clearInterval(timerStatus); timerStatus = setInterval(conferirStatus, ATUALIZA_STATUS_MS);
@@ -321,48 +374,50 @@
   var EH_APPLE = /iPhone|iPad|iPod/i.test(navigator.userAgent) || (/Macintosh/i.test(navigator.userAgent) && navigator.maxTouchPoints > 1);
   var NAVEGADOR_INTERNO = /Instagram|FBAN|FBAV/i.test(navigator.userAgent);  // abriu dentro do Instagram/Facebook
 
-  function eventoAgenda() {
-    var b = reserva, p = b.dia.split('/'), ini = minutos(b.horario);
+  function eventoAgenda(b) {
+    var p = b.dia.split('/'), ini = minutos(b.horario);
     function quando(m) { return ANO + p[1] + p[0] + 'T' + String(Math.floor(m / 60)).padStart(2, '0') + String(m % 60).padStart(2, '0') + '00'; }
     return {
       titulo: 'Nobre Barber - ' + b.servico, inicio: quando(ini), fim: quando(ini + LEMBRETE_MIN),
       descricao: (b.falta > 0 ? 'Falta pagar na hora: ' + brl(b.falta) + '. ' : '') + 'Código: ' + b.id,
     };
   }
-  function linkGoogleAgenda() {
-    var e = eventoAgenda();
+  function linkGoogleAgenda(b) {
+    var e = eventoAgenda(b);
     return 'https://calendar.google.com/calendar/render?action=TEMPLATE&text=' + encodeURIComponent(e.titulo) +
       '&dates=' + e.inicio + '/' + e.fim + '&ctz=America/Fortaleza&details=' + encodeURIComponent(e.descricao) + '&location=' + encodeURIComponent(ENDERECO);
   }
-  function textoIcs() {
-    var e = eventoAgenda();
+  function textoIcs(b) {
+    var e = eventoAgenda(b);
     function t(s) { return s.replace(/([\;,])/g, '\\$1'); }   // vírgula e ponto e vírgula precisam de barra no .ics
     function alarme(antes) { return ['BEGIN:VALARM', 'ACTION:DISPLAY', 'DESCRIPTION:' + t(e.titulo), 'TRIGGER:' + antes, 'END:VALARM']; }
     return ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Nobre Barber//Agenda//PT', 'CALSCALE:GREGORIAN', 'METHOD:PUBLISH',
       'BEGIN:VTIMEZONE', 'TZID:America/Fortaleza', 'BEGIN:STANDARD', 'DTSTART:19700101T000000', 'TZOFFSETFROM:-0300', 'TZOFFSETTO:-0300', 'TZNAME:-03', 'END:STANDARD', 'END:VTIMEZONE',
-      'BEGIN:VEVENT', 'UID:' + reserva.id + '@nobrebarber', 'DTSTAMP:' + new Date().toISOString().replace(/[-:]|\.\d+/g, ''),
+      'BEGIN:VEVENT', 'UID:' + b.id + '@nobrebarber', 'DTSTAMP:' + new Date().toISOString().replace(/[-:]|\.\d+/g, ''),
       'DTSTART;TZID=America/Fortaleza:' + e.inicio, 'DTEND;TZID=America/Fortaleza:' + e.fim,
       'SUMMARY:' + t(e.titulo), 'DESCRIPTION:' + t(e.descricao), 'LOCATION:' + t(ENDERECO)]
       .concat(alarme('-P1D'), alarme('-PT1H'), ['END:VEVENT', 'END:VCALENDAR', '']).join('\r\n');
   }
-  function baixarIcs() {
-    var url = URL.createObjectURL(new Blob([textoIcs()], { type: 'text/calendar;charset=utf-8' }));
-    var a = document.createElement('a'); a.href = url; a.download = 'nobre-barber.ics';
+  function baixarIcs(b) {
+    var url = URL.createObjectURL(new Blob([textoIcs(b)], { type: 'text/calendar;charset=utf-8' }));
+    var a = document.createElement('a'); a.href = url; a.download = 'nobre-barber-' + (b.dia + '-' + b.horario).replace(/\D/g, '-') + '.ics';   // um arquivo por horário
     document.body.appendChild(a); a.click(); a.remove();
     setTimeout(function () { URL.revokeObjectURL(url); }, 60000);
     toast('Abra o arquivo baixado e toque em Adicionar.');
   }
-  function blocoLembrar() {
-    function opcao(ics, classe, texto) {
-      return ics ? '<button class="' + classe + '" type="button" data-act="ics">' + texto + '</button>'
-        : '<a class="' + classe + '" href="' + esc(linkGoogleAgenda()) + '" target="_blank" rel="noopener">' + texto + '</a>';
-    }
-    return '<div style="text-align:center">' + opcao(EH_APPLE, 'btn gold', 'Me lembrar') +
-      '<div style="margin-top:.5rem">' + opcao(!EH_APPLE, 'linkbtn', 'usar a outra opção') + '</div>' +
+  // ics = arquivo do iPhone; senão, link do Google Agenda
+  function opcaoLembrar(b, ics, classe, texto) {
+    return ics ? '<button class="' + classe + '" type="button" data-act="ics" data-id="' + esc(b.id) + '">' + texto + '</button>'
+      : '<a class="' + classe + '" href="' + esc(linkGoogleAgenda(b)) + '" target="_blank" rel="noopener">' + texto + '</a>';
+  }
+  function blocoLembrar(b) {
+    return '<div style="text-align:center">' + opcaoLembrar(b, EH_APPLE, 'btn gold', 'Me lembrar') +
+      '<div style="margin-top:.5rem">' + opcaoLembrar(b, !EH_APPLE, 'linkbtn', 'usar a outra opção') + '</div>' +
       (NAVEGADOR_INTERNO ? '<small style="color:var(--muted)">Se a agenda não abrir, tire um print desta tela pra não esquecer.</small>' : '') + '</div>';
   }
 
   function renderEstado() {
+    if (!reserva) return;
     var b = reserva, st = b.status, area = $('stateArea'), i = infoDia(b.dia);
     var pagando = st === 'PENDENTE';
     $('payArea').hidden = !pagando; area.hidden = pagando; $('tTop').hidden = !pagando; document.querySelector('.perf').hidden = !pagando;
@@ -371,8 +426,8 @@
     if (st === 'PAGO') {
       area.innerHTML = '<div class="state ok"><div class="ic">✓</div><h3>Horário garantido</h3><p>Te esperamos ' + i.longo + ', dia ' + i.num + ' de ' + i.mes + ', às ' + b.horario + '. Chega uns 5 minutinhos antes.' + (b.falta > 0 ? ' Na hora, falta pagar ' + brl(b.falta) + '.' : '') + '</p></div>' +
         '<div class="warn"><p><b>Ainda não mandou o comprovante?</b> Toca no botão abaixo pra enviar no WhatsApp. O barbeiro confere o Pix no banco.</p></div>' +
-        '<div class="actions"><a class="btn wa" href="' + linkWhats() + '" target="_blank" rel="noopener">' + BTN_WA + 'Reenviar comprovante no WhatsApp</a>' + blocoLembrar() + botaoInsta() +
-        '<button class="btn ghost" type="button" data-act="agenda">Voltar pra agenda</button></div>' + blocoCancelarPago();
+        '<div class="actions"><a class="btn wa" href="' + linkWhats(b) + '" target="_blank" rel="noopener">' + BTN_WA + 'Reenviar comprovante no WhatsApp</a>' + blocoLembrar(b) + botaoInsta() +
+        '<button class="btn ghost" type="button" data-act="agenda">Voltar pra agenda</button></div>' + blocoCancelarPago(b);
     } else if (st === 'EXPIRADO') {
       area.innerHTML = '<div class="state exp"><div class="ic">!</div><h3>Tempo esgotado</h3><p>Ninguém tocou em "Já paguei" a tempo, então o horário das ' + b.horario + ' voltou pra agenda.</p></div>' +
         '<div class="actions"><button class="btn gold" type="button" data-act="novo">Escolher outro horário</button>' +
@@ -384,18 +439,19 @@
   }
 
   $('stateArea').addEventListener('click', function (e) {
-    var a = e.target.closest('[data-act]'); if (!a) return;
-    if (a.dataset.act === 'novo') { reserva = null; salvarReserva(); irParaAgenda(); }
+    var a = e.target.closest('[data-act]'), b = reserva; if (!a || !b) return;
+    if (a.dataset.act === 'novo') { removerReserva(b.id); irParaAgenda(); }
     else if (a.dataset.act === 'agenda') irParaAgenda();
-    else if (a.dataset.act === 'ics') baixarIcs();
+    else if (a.dataset.act === 'ics') baixarIcs(b);
     else if (a.dataset.act === 'pagueiAtrasado') {
       // Pagou mas o tempo passou: o servidor aceita se ninguém pegou o horário.
       a.textContent = 'Conferindo…';
-      apiPost({ acao: 'comprovante', id: reserva.id }).then(function (r) {
+      apiPost({ acao: 'comprovante', id: b.id }).then(function (r) {
+        b = porId(b.id) || b;
         // Sem window.open aqui: depois de esperar a internet, o celular bloqueia a janela.
         // A tela nova já tem o botão verde "Reenviar comprovante no WhatsApp".
-        if (r.ok) { reserva.status = 'PAGO'; reserva.sincronizar = false; salvarReserva(); renderEstado(); renderAviso(); toast('Horário guardado! Agora manda o comprovante no WhatsApp.'); }
-        else { toast(r.msg || 'Outra pessoa já pegou esse horário.'); a.outerHTML = '<a class="btn wa" href="' + linkWhats() + '" target="_blank" rel="noopener">' + BTN_WA + 'Falar com o barbeiro no WhatsApp</a>'; }
+        if (r.ok) { b.status = 'PAGO'; b.sincronizar = false; salvarReservas(); atualizarTela(b); toast('Horário guardado! Agora manda o comprovante no WhatsApp.'); }
+        else { toast(r.msg || 'Outra pessoa já pegou esse horário.'); a.outerHTML = '<a class="btn wa" href="' + linkWhats(b) + '" target="_blank" rel="noopener">' + BTN_WA + 'Falar com o barbeiro no WhatsApp</a>'; }
       }).catch(function () { a.textContent = 'Sem conexão. Toque de novo'; });
     }
   });
@@ -409,49 +465,57 @@
     $('alertTime').textContent = resta >= 60000 ? Math.ceil(resta / 60000) + ' min' : ss + ' s';
     $('ringFg').style.strokeDashoffset = CIRC * (1 - resta / total);
     $('ring').classList.toggle('urgent', resta < 60000);
-    if (resta <= 0) { b.status = 'EXPIRADO'; salvarReserva(); renderEstado(); renderAviso(); toast('O horário das ' + b.horario + ' voltou pra agenda.'); }
+    if (resta <= 0) vencer(b);
+  }
+  function vencer(b) { b.status = 'EXPIRADO'; salvarReservas(); atualizarTela(b); toast('O horário das ' + b.horario + ' voltou pra agenda.'); }
+  function vencerPendentes() { reservas.forEach(function (b) { if (b.status === 'PENDENTE' && b.expiraEm <= agora()) vencer(b); }); }
+
+  // Redesenha o ticket (se for o que está aberto) e a lista "Seus horários"
+  function atualizarTela(b) {
+    if (reserva && reserva.id === b.id && !$('view-pix').hidden) renderEstado();
+    renderAviso();
   }
 
   // Aplica o status que veio do servidor. Se o cliente tocou em "Já paguei" mas o aviso
   // não chegou no servidor (internet caiu), manda de novo em vez de voltar pra tela do Pix.
-  function aplicarStatus(st) {
+  function aplicarStatus(id, st) {
+    var b = porId(id); if (!b) return;
     st = normStatus(st);
-    if (reserva.sincronizar && reserva.status === 'PAGO' && (st === 'PENDENTE' || st === 'EXPIRADO')) {
-      enviarJaPaguei(); return;
+    if (b.sincronizar && b.status === 'PAGO' && (st === 'PENDENTE' || st === 'EXPIRADO')) {
+      enviarJaPaguei(id); return;
     }
-    if (st === reserva.status) return;
-    reserva.status = st; salvarReserva();
-    if (!$('view-pix').hidden) renderEstado();
-    renderAviso();
+    if (st === b.status) return;
+    b.status = st; salvarReservas(); atualizarTela(b);
   }
 
   function conferirStatus() {
-    if (!reserva || ['PENDENTE', 'PAGO'].indexOf(reserva.status) < 0) return;
-    apiGet({ acao: 'status', id: reserva.id }).then(function (r) { if (r.ok) aplicarStatus(r.status); }).catch(function () { });
+    ativas().forEach(function (b) {
+      apiGet({ acao: 'status', id: b.id }).then(function (r) { if (r.ok) aplicarStatus(b.id, r.status); }).catch(function () { });
+    });
   }
 
   // Conta pro servidor que o cliente pagou. "sincronizar" fica true até o servidor responder.
-  function enviarJaPaguei() {
-    if (!reserva) return;
-    reserva.sincronizar = true; salvarReserva();
-    var id = reserva.id;
+  function enviarJaPaguei(id) {
+    var b = porId(id); if (!b) return Promise.resolve();
+    b.sincronizar = true; salvarReservas();
     return apiPost({ acao: 'comprovante', id: id }, true).then(function (r) {
-      if (!reserva || reserva.id !== id) return;
-      if (r.ok) { reserva.sincronizar = false; reserva.status = normStatus(r.status) || 'PAGO'; salvarReserva(); return; }
-      if (r.erro === 'servidor_ocupado' || r.erro === 'interno') { setTimeout(enviarJaPaguei, 5000); return; } // tenta de novo
-      reserva.sincronizar = false; reserva.status = normStatus(r.status) || 'EXPIRADO'; salvarReserva();
-      if (!$('view-pix').hidden) renderEstado(); renderAviso();
+      var b = porId(id); if (!b) return;
+      if (r.ok) { b.sincronizar = false; b.status = normStatus(r.status) || 'PAGO'; salvarReservas(); renderAviso(); return; }
+      if (r.erro === 'servidor_ocupado' || r.erro === 'interno') { setTimeout(function () { enviarJaPaguei(id); }, 5000); return; } // tenta de novo
+      b.sincronizar = false; b.status = normStatus(r.status) || 'EXPIRADO'; salvarReservas();
+      atualizarTela(b);
       toast(r.msg || 'Não deu pra guardar o horário.');
     }).catch(function () { /* sem internet: fica marcado e o conferirStatus tenta de novo */ });
   }
 
   // "Já paguei": guarda a vaga NA HORA e abre o WhatsApp (o link abre sozinho, é um <a>).
   $('paidBtn').addEventListener('click', function () {
-    if (!reserva || reserva.status !== 'PENDENTE') return;
-    reserva.status = 'PAGO'; salvarReserva();
-    if (!reserva.whatsappBarbeiro) toast('Pagamento registrado. O WhatsApp do barbeiro ainda não foi configurado.');
-    enviarJaPaguei();
-    setTimeout(function () { renderEstado(); renderAviso(); }, 300);
+    var b = reserva;
+    if (!b || b.status !== 'PENDENTE') return;
+    b.status = 'PAGO'; salvarReservas();
+    if (!b.whatsappBarbeiro) toast('Pagamento registrado. O WhatsApp do barbeiro ainda não foi configurado.');
+    enviarJaPaguei(b.id);
+    setTimeout(function () { atualizarTela(b); }, 300);
   });
 
   $('copyBtn').addEventListener('click', function () {
@@ -461,26 +525,38 @@
     try { navigator.clipboard.writeText(code).then(ok, plano); } catch (e) { plano(); }
   });
 
-  var cancelArmado = false, cancelTimer = null, cancelando = false;
-  $('cancelBtn').addEventListener('click', function () {
-    var btn = this;
-    if (cancelando || !reserva) return;
-    if (!cancelArmado) {
-      cancelArmado = true; btn.textContent = 'Tem certeza? Toque de novo pra cancelar';
-      cancelTimer = setTimeout(function () { cancelArmado = false; btn.textContent = 'Cancelar reserva'; }, 4000);
+  // Cancelar (ainda não pago): o primeiro toque pede confirmação, o segundo cancela.
+  // Serve pro botão do ticket e pro da lista "Seus horários".
+  var cancelArmado = null, cancelTimer = null, cancelando = null;   // guardam o id da reserva
+  function pintarCancelar() {
+    var id = reserva && reserva.id, btn = $('cancelBtn');
+    btn.disabled = !!id && cancelando === id;
+    btn.textContent = btn.disabled ? 'Cancelando…' : id && cancelArmado === id ? 'Tem certeza? Toque de novo pra cancelar' : 'Cancelar reserva';
+    renderAviso();
+  }
+  function desarmarCancelar() { clearTimeout(cancelTimer); cancelArmado = null; pintarCancelar(); }
+  function cancelar(id) {
+    if (cancelando || !porId(id)) return;
+    if (cancelArmado !== id) {
+      clearTimeout(cancelTimer); cancelArmado = id; cancelTimer = setTimeout(desarmarCancelar, 4000); pintarCancelar();
       return;
     }
-    clearTimeout(cancelTimer); cancelArmado = false; cancelando = true; btn.disabled = true; btn.textContent = 'Cancelando…';
-    function fim() { cancelando = false; btn.disabled = false; btn.textContent = 'Cancelar reserva'; }
-    apiPost({ acao: 'cancelar', id: reserva.id }).then(function (r) {
+    cancelando = id; desarmarCancelar();
+    function fim() { cancelando = null; pintarCancelar(); }
+    apiPost({ acao: 'cancelar', id: id }).then(function (r) {
       fim();
       if (r.ok || r.erro === 'nao_encontrada' || r.status === 'CANCELADO') {
-        reserva = null; salvarReserva(); toast('Reserva cancelada. O horário voltou pra agenda.'); irParaAgenda(); return;
+        var noTicket = reserva && reserva.id === id && !$('view-pix').hidden;
+        removerReserva(id); toast('Reserva cancelada. O horário voltou pra agenda.');
+        if (noTicket) irParaAgenda(); else { renderTudo(); carregarAgenda(); }
+        return;
       }
-      if (r.status) { reserva.status = normStatus(r.status); salvarReserva(); renderEstado(); renderAviso(); }
+      var b = porId(id);
+      if (b && r.status) { b.status = normStatus(r.status); salvarReservas(); atualizarTela(b); }
       toast(r.msg || 'Não deu pra cancelar agora. Tenta de novo.');   // ex.: servidor ocupado: a reserva continua
     }).catch(function () { fim(); toast('Sem conexão. Tenta de novo.'); });
-  });
+  }
+  $('cancelBtn').addEventListener('click', function () { if (reserva) cancelar(reserva.id); });
 
   $('back').addEventListener('click', irParaAgenda);
   function irParaAgenda() {
@@ -489,14 +565,45 @@
     renderTudo(); carregarAgenda();
   }
 
-  // ---------- Aviso "você tem um horário" no topo ----------
+  // ---------- "Seus horários" no topo ----------
+  var ROTULO = { PAGO: 'Garantido, sinal pago', PENDENTE: 'Esperando o Pix', EXPIRADO: 'Tempo esgotado' };
+  var avisoHtml = null;
   function renderAviso() {
-    var b = reservaAtiva(); $('activeBar').hidden = !b; if (!b) return;
-    var i = infoDia(b.dia);
-    $('activeTxt').textContent = b.status === 'PAGO' ? 'Seu horário está garantido' : 'Você tem um horário segurado (falta o Pix)';
-    $('activeSub').textContent = i.curto + ', ' + i.num + ' dez às ' + b.horario + (b.status === 'PAGO' ? ' · toque em "Ver" pra abrir o ticket' : ' · toque em "Ver" pra pagar ou cancelar');
+    // O expirado continua aparecendo: é por ele que quem pagou atrasado chega no "Eu já paguei!"
+    var lista = reservas.filter(function (b) { return ROTULO[b.status] && !jaPassou(b); })
+      .sort(function (x, y) { return inicioMs(x) - inicioMs(y); });
+    var bar = $('activeBar'); bar.hidden = !lista.length;
+    var html = !lista.length ? '' : '<h2>Seus horários</h2>' + lista.map(cartaoMeu).join('') +
+      (ativas().length < MAX_HORARIOS ? '<button class="btn gold" type="button" data-act="outro">Marcar outro horário</button>' : '');
+    if (html === avisoHtml) return;   // nada mudou: não mexe na tela
+    avisoHtml = html; bar.className = 'meus'; bar.innerHTML = html;
   }
-  $('activeGo').addEventListener('click', abrirTicket);
+  function cartaoMeu(b) {
+    var i = infoDia(b.dia), id = ' data-id="' + esc(b.id) + '"', acoes = '';
+    if (b.status === 'PAGO') acoes = opcaoLembrar(b, EH_APPLE, 'btn ghost', 'Me lembrar') +
+      '<a class="btn danger" href="' + linkCancelarWhats(b) + '" target="_blank" rel="noopener">Cancelar no WhatsApp</a>';
+    else if (b.status === 'PENDENTE') acoes = '<button class="btn danger" type="button" data-act="cancelar"' + id + (cancelando === b.id ? ' disabled' : '') + '>' +
+      (cancelando === b.id ? 'Cancelando…' : cancelArmado === b.id ? 'Toque de novo pra cancelar' : 'Cancelar reserva') + '</button>';
+    return '<div class="meu"><div class="meu-top"><div><b>' + i.curto + ', ' + i.num + ' dez às ' + b.horario + '</b><small>' + esc(b.servico) + '</small><small class="meu-st ' + b.status + '">' + ROTULO[b.status] + '</small></div>' +
+      '<button class="meu-ver" type="button" data-act="ver"' + id + '>' + (b.status === 'PENDENTE' ? 'Pagar' : 'Ver') + '</button></div>' +
+      (acoes ? '<div class="meu-acoes">' + acoes + '</div>' : '') + '</div>';
+  }
+  $('activeBar').addEventListener('click', function (e) {
+    var a = e.target.closest('[data-act]'); if (!a) return;
+    if (a.dataset.act === 'outro') { if (!bloqueado()) $('main').scrollIntoView({ behavior: 'smooth' }); return; }
+    var b = porId(a.dataset.id); if (!b) return;
+    if (a.dataset.act === 'ver') abrirTicket(b);
+    else if (a.dataset.act === 'ics') baixarIcs(b);
+    else if (a.dataset.act === 'cancelar') cancelar(b.id);
+  });
+  // Site aberto em duas abas: uma acompanha o que a outra salvou
+  window.addEventListener('storage', function (e) {
+    if (e.key !== KEY_LISTA) return;
+    var id = reserva && reserva.id;
+    reservas = lerReservas(); reserva = id ? porId(id) : null;
+    if (!$('view-pix').hidden) { if (reserva) renderEstado(); else irParaAgenda(); }
+    renderTudo();
+  });
 
   function renderTudo() {
     renderAviso();
@@ -512,19 +619,25 @@
     return;
   }
   // Pendente vencida no celular vira expirada (o servidor confirma depois)
-  if (reserva && reserva.status === 'PENDENTE' && reserva.expiraEm < Date.now()) { reserva.status = 'EXPIRADO'; salvarReserva(); }
+  reservas.forEach(function (b) { if (b.status === 'PENDENTE' && b.expiraEm < Date.now()) b.status = 'EXPIRADO'; });
+  salvarReservas();
   renderAviso();
   carregarAgenda().then(function () {
-    // Cliente reabriu o link com uma reserva: confere o status e mostra o ticket
-    if (reserva) {
-      apiGet({ acao: 'status', id: reserva.id }).then(function (r) {
-        if (r.ok) aplicarStatus(r.status);
-        else if (r.erro === 'nao_encontrada') { reserva = null; salvarReserva(); }
-        renderTudo();
-        if (reservaAtiva() || (reserva && reserva.status === 'EXPIRADO')) abrirTicket();
-      }).catch(function () { if (reservaAtiva()) abrirTicket(); });
-    }
+    // Cliente reabriu o link: confere o status de cada horário no servidor
+    var lista = reservas.filter(function (b) { return !jaPassou(b); });
+    if (!lista.length) return;
+    Promise.all(lista.map(function (b) {
+      return apiGet({ acao: 'status', id: b.id }).then(function (r) {
+        if (r.ok) aplicarStatus(b.id, r.status);
+        else if (r.erro === 'nao_encontrada') removerReserva(b.id);
+      }).catch(function () { });
+    })).then(function () {
+      renderTudo();
+      // Abre direto o ticket que precisa de ação (pagar ou expirou). Os pagos ficam em "Seus horários".
+      function com(st) { return reservas.filter(function (b) { return b.status === st && !jaPassou(b); })[0]; }
+      if ($('view-pix').hidden && !reservando) abrirTicket(com('PENDENTE') || com('EXPIRADO'));
+    });
   });
   setInterval(function () { if (!$('view-agenda').hidden && !document.hidden) carregarAgenda(); }, ATUALIZA_AGENDA_MS);
-  document.addEventListener('visibilitychange', function () { if (!document.hidden) { if (!$('view-agenda').hidden) carregarAgenda(); else conferirStatus(); } });
+  document.addEventListener('visibilitychange', function () { if (!document.hidden) { if (!$('view-agenda').hidden) carregarAgenda(); conferirStatus(); } });
 })();
