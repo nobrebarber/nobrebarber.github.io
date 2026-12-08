@@ -314,6 +314,54 @@
     return '<a class="btn ig" href="https://instagram.com/' + encodeURIComponent(ig) + '" target="_blank" rel="noopener">Seguir @' + esc(ig) + ' no Instagram</a>';
   }
 
+  // ---------- "Me lembrar": põe o horário na agenda do celular ----------
+  var LEMBRETE_MIN = 30;               // duração do evento na agenda do cliente
+  var ENDERECO = 'R. Peru, 1706, Parangaba, Fortaleza';
+  // iPad novo se apresenta como Mac; a diferença é que ele tem tela de toque
+  var EH_APPLE = /iPhone|iPad|iPod/i.test(navigator.userAgent) || (/Macintosh/i.test(navigator.userAgent) && navigator.maxTouchPoints > 1);
+  var NAVEGADOR_INTERNO = /Instagram|FBAN|FBAV/i.test(navigator.userAgent);  // abriu dentro do Instagram/Facebook
+
+  function eventoAgenda() {
+    var b = reserva, p = b.dia.split('/'), ini = minutos(b.horario);
+    function quando(m) { return ANO + p[1] + p[0] + 'T' + String(Math.floor(m / 60)).padStart(2, '0') + String(m % 60).padStart(2, '0') + '00'; }
+    return {
+      titulo: 'Nobre Barber - ' + b.servico, inicio: quando(ini), fim: quando(ini + LEMBRETE_MIN),
+      descricao: (b.falta > 0 ? 'Falta pagar na hora: ' + brl(b.falta) + '. ' : '') + 'Código: ' + b.id,
+    };
+  }
+  function linkGoogleAgenda() {
+    var e = eventoAgenda();
+    return 'https://calendar.google.com/calendar/render?action=TEMPLATE&text=' + encodeURIComponent(e.titulo) +
+      '&dates=' + e.inicio + '/' + e.fim + '&ctz=America/Fortaleza&details=' + encodeURIComponent(e.descricao) + '&location=' + encodeURIComponent(ENDERECO);
+  }
+  function textoIcs() {
+    var e = eventoAgenda();
+    function t(s) { return s.replace(/([\;,])/g, '\\$1'); }   // vírgula e ponto e vírgula precisam de barra no .ics
+    function alarme(antes) { return ['BEGIN:VALARM', 'ACTION:DISPLAY', 'DESCRIPTION:' + t(e.titulo), 'TRIGGER:' + antes, 'END:VALARM']; }
+    return ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Nobre Barber//Agenda//PT', 'CALSCALE:GREGORIAN', 'METHOD:PUBLISH',
+      'BEGIN:VTIMEZONE', 'TZID:America/Fortaleza', 'BEGIN:STANDARD', 'DTSTART:19700101T000000', 'TZOFFSETFROM:-0300', 'TZOFFSETTO:-0300', 'TZNAME:-03', 'END:STANDARD', 'END:VTIMEZONE',
+      'BEGIN:VEVENT', 'UID:' + reserva.id + '@nobrebarber', 'DTSTAMP:' + new Date().toISOString().replace(/[-:]|\.\d+/g, ''),
+      'DTSTART;TZID=America/Fortaleza:' + e.inicio, 'DTEND;TZID=America/Fortaleza:' + e.fim,
+      'SUMMARY:' + t(e.titulo), 'DESCRIPTION:' + t(e.descricao), 'LOCATION:' + t(ENDERECO)]
+      .concat(alarme('-P1D'), alarme('-PT1H'), ['END:VEVENT', 'END:VCALENDAR', '']).join('\r\n');
+  }
+  function baixarIcs() {
+    var url = URL.createObjectURL(new Blob([textoIcs()], { type: 'text/calendar;charset=utf-8' }));
+    var a = document.createElement('a'); a.href = url; a.download = 'nobre-barber.ics';
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(function () { URL.revokeObjectURL(url); }, 60000);
+    toast('Abra o arquivo baixado e toque em Adicionar.');
+  }
+  function blocoLembrar() {
+    function opcao(ics, classe, texto) {
+      return ics ? '<button class="' + classe + '" type="button" data-act="ics">' + texto + '</button>'
+        : '<a class="' + classe + '" href="' + esc(linkGoogleAgenda()) + '" target="_blank" rel="noopener">' + texto + '</a>';
+    }
+    return '<div style="text-align:center">' + opcao(EH_APPLE, 'btn gold', 'Me lembrar') +
+      '<div style="margin-top:.5rem">' + opcao(!EH_APPLE, 'linkbtn', 'usar a outra opção') + '</div>' +
+      (NAVEGADOR_INTERNO ? '<small style="color:var(--muted)">Se a agenda não abrir, tire um print desta tela pra não esquecer.</small>' : '') + '</div>';
+  }
+
   function renderEstado() {
     var b = reserva, st = b.status, area = $('stateArea'), i = infoDia(b.dia);
     var pagando = st === 'PENDENTE';
@@ -323,7 +371,7 @@
     if (st === 'PAGO') {
       area.innerHTML = '<div class="state ok"><div class="ic">✓</div><h3>Horário garantido</h3><p>Te esperamos ' + i.longo + ', dia ' + i.num + ' de ' + i.mes + ', às ' + b.horario + '. Chega uns 5 minutinhos antes.' + (b.falta > 0 ? ' Na hora, falta pagar ' + brl(b.falta) + '.' : '') + '</p></div>' +
         '<div class="warn"><p><b>Ainda não mandou o comprovante?</b> Toca no botão abaixo pra enviar no WhatsApp. O barbeiro confere o Pix no banco.</p></div>' +
-        '<div class="actions"><a class="btn wa" href="' + linkWhats() + '" target="_blank" rel="noopener">' + BTN_WA + 'Reenviar comprovante no WhatsApp</a>' + botaoInsta() +
+        '<div class="actions"><a class="btn wa" href="' + linkWhats() + '" target="_blank" rel="noopener">' + BTN_WA + 'Reenviar comprovante no WhatsApp</a>' + blocoLembrar() + botaoInsta() +
         '<button class="btn ghost" type="button" data-act="agenda">Voltar pra agenda</button></div>' + blocoCancelarPago();
     } else if (st === 'EXPIRADO') {
       area.innerHTML = '<div class="state exp"><div class="ic">!</div><h3>Tempo esgotado</h3><p>Ninguém tocou em "Já paguei" a tempo, então o horário das ' + b.horario + ' voltou pra agenda.</p></div>' +
@@ -339,6 +387,7 @@
     var a = e.target.closest('[data-act]'); if (!a) return;
     if (a.dataset.act === 'novo') { reserva = null; salvarReserva(); irParaAgenda(); }
     else if (a.dataset.act === 'agenda') irParaAgenda();
+    else if (a.dataset.act === 'ics') baixarIcs();
     else if (a.dataset.act === 'pagueiAtrasado') {
       // Pagou mas o tempo passou: o servidor aceita se ninguém pegou o horário.
       a.textContent = 'Conferindo…';

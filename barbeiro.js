@@ -4,6 +4,7 @@
  *  Entra com o PIN. Mostra as reservas
  *  de cada dia separadas em Manhã / Tarde / Noite, com botões de
  *  Cancelar, WhatsApp do cliente e "Enviar lista do período".
+ *  No topo, "Lembrar clientes de amanhã" (só quem está PAGO).
  *  Tudo que tem nome e telefone só vem do servidor com o PIN certo.
  * ============================================================ */
 (function () {
@@ -45,11 +46,11 @@
   function lerPin() { try { return localStorage.getItem(KEY_PIN) || ''; } catch (e) { return ''; } }
   function salvarPin(p) { try { if (p) localStorage.setItem(KEY_PIN, p); else localStorage.removeItem(KEY_PIN); } catch (e) { } }
 
-  function api(body) {
+  function api(body, keepalive) {
     body.pin = pin;
     var ctrl = window.AbortController ? new AbortController() : null, t;
     if (ctrl) t = setTimeout(function () { ctrl.abort(); }, 25000);
-    return fetch(API_URL, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify(body), signal: ctrl ? ctrl.signal : undefined })
+    return fetch(API_URL, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify(body), keepalive: !!keepalive, signal: ctrl ? ctrl.signal : undefined })
       .then(function (r) { clearTimeout(t); return r.json(); }, function (e) { clearTimeout(t); throw e; });
   }
 
@@ -90,11 +91,11 @@
     api({ acao: 'barbeiro_listar' }).then(function (r) {
       carregando = false;
       if (!r.ok) { tratarErro(r); return; }
-      salvarPin(pin); dados = r;
+      salvarPin(pin); dados = r; dados.relogio = r.agora - Date.now();
       if (!diaSel || r.dias.indexOf(diaSel) < 0) diaSel = diaInicial(r);
       $('telaLogin').hidden = true; $('telaAgenda').hidden = false; $('sair').hidden = false;
       $('atualizado').textContent = 'Atualizado às ' + hora(Date.now());
-      render();
+      render(); reenviarLembrados();
     }).catch(function () {
       carregando = false;
       if (doLogin || !dados) mostrarLogin('Sem conexão com o servidor. Confere a internet e tenta de novo.');
@@ -112,6 +113,7 @@
   function doDia(d) { return dados.reservas.filter(function (r) { return r.dia === d && (verTodos || ativo(r)); }); }
 
   function render() {
+    renderLembretes();
     // Dias
     $('dias').innerHTML = dados.dias.map(function (d) {
       var n = dados.reservas.filter(function (r) { return r.dia === d && ativo(r); }).length;
@@ -175,6 +177,60 @@
     return 'https://wa.me/?text=' + encodeURIComponent(linhas.join('\n'));
   }
 
+  // ---------- Lembrar clientes de amanhã ----------
+  // Ao tocar, o WhatsApp abre e esta página vai pro fundo. Por isso a marcação fica guardada no
+  // celular (lembSalvando) até a planilha confirmar; se a internet cair, tenta de novo depois.
+  var KEY_LEMB = 'nobre-barbeiro-lembrados';
+  var lembSalvando = {}, lembFeito = {}, lembEnviando = {};
+  try { lembSalvando = JSON.parse(localStorage.getItem(KEY_LEMB)) || {}; } catch (e) { }
+  function guardarLemb() { try { localStorage.setItem(KEY_LEMB, JSON.stringify(lembSalvando)); } catch (e) { } }
+
+  function amanha() {   // '22/12', pelo relógio do servidor, no horário de Fortaleza (UTC-3)
+    var d = new Date(Date.now() + dados.relogio - 3 * 3600000 + 86400000);
+    return String(d.getUTCDate()).padStart(2, '0') + '/' + String(d.getUTCMonth() + 1).padStart(2, '0');
+  }
+  function linkLembrete(r) {   // r.whats já vem da planilha com o 55 na frente
+    var msg = 'Oi, ' + r.nome + '! Lembrando do seu horário amanhã, ' + r.dia + ' às ' + r.horario + ', na Nobre Barber (' + r.servico + '). Qualquer coisa é só chamar aqui!';
+    return 'https://wa.me/' + encodeURIComponent(r.whats) + '?text=' + encodeURIComponent(msg);
+  }
+  function renderLembretes() {
+    if (!dados || !$('lembrar')) return;
+    var dia = amanha();
+    var lista = dados.reservas.filter(function (r) { return r.dia === dia && r.status === 'PAGO'; })
+      .sort(function (a, b) { return minutos(a.horario) - minutos(b.horario); });
+    function marcado(r) { return r.lembrado || lembFeito[r.id] || lembSalvando[r.id]; }
+    var n = lista.filter(marcado).length;
+    $('lembrar').hidden = false;
+    $('lembrar').classList.toggle('falta', n < lista.length);
+    $('lembrarResumo').textContent = dia + ' · ' + (lista.length ? n + ' de ' + lista.length + (lista.length === 1 ? ' lembrado' : ' lembrados') : 'nenhum cliente');
+    $('lembrarLista').innerHTML = lista.map(function (r) {
+      var ok = marcado(r);
+      return '<div class="lemb-item"><div class="item-top"><span class="h">' + esc(r.horario) + '</span><span class="n">' + esc(r.nome) + '</span></div>' +
+        '<div class="svcn">' + esc(r.servico) + '</div>' +
+        (ok ? '<span class="lemb-ok">✓ Lembrado' + (lembSalvando[r.id] ? ' (salvando…)' : '') + '</span>' : '') +
+        '<a class="btn ' + (ok ? 'ghost' : 'wa') + '" href="' + linkLembrete(r) + '" target="_blank" rel="noopener" data-lembrar="' + esc(r.id) + '">' + (ok ? 'Enviar de novo' : 'Lembrar no WhatsApp') + '</a></div>';
+    }).join('') || '<p class="vazio">Ninguém com sinal pago pra amanhã.</p>';
+  }
+  function salvarLembrado(id) {
+    if (lembEnviando[id]) return;
+    lembEnviando[id] = true;
+    api({ acao: 'barbeiro_lembrado', id: id }, true).then(function (r) {
+      delete lembEnviando[id];
+      if (r.ok) lembFeito[id] = true;
+      else if (r.erro === 'nao_encontrada' || r.erro === 'nao_pago') toast(r.msg);
+      else return;   // servidor ocupado etc.: continua guardado e tenta na próxima atualização
+      delete lembSalvando[id]; guardarLemb(); renderLembretes();
+      if (!r.ok) carregar(false);
+    }).catch(function () { delete lembEnviando[id]; });
+  }
+  function reenviarLembrados() { Object.keys(lembSalvando).forEach(salvarLembrado); }
+  if ($('lembrarLista')) $('lembrarLista').addEventListener('click', function (e) {
+    var a = e.target.closest('[data-lembrar]'); if (!a) return;   // o link abre o WhatsApp sozinho
+    var id = a.dataset.lembrar;
+    lembSalvando[id] = true; guardarLemb(); salvarLembrado(id);
+    setTimeout(renderLembretes, 300);   // espera o link abrir antes de redesenhar
+  });
+
   // ---------- Ações ----------
   $('dias').addEventListener('click', function (e) {
     var b = e.target.closest('.day'); if (!b) return;
@@ -208,5 +264,5 @@
   if (!API_URL || API_URL === 'PREENCHER') { mostrarLogin('Falta colar a URL da API no config.js.'); $('entrar').disabled = true; return; }
   if (pin) carregar(true); else mostrarLogin('');
   setInterval(function () { if (dados && !document.hidden) carregar(false); }, ATUALIZA_MS);
-  document.addEventListener('visibilitychange', function () { if (!document.hidden && dados) carregar(false); });
+  document.addEventListener('visibilitychange', function () { if (!document.hidden && dados) { renderLembretes(); carregar(false); } });
 })();

@@ -54,6 +54,19 @@
   .acoes{display:grid;grid-template-columns:1fr 1fr;gap:.5rem;margin-top:.7rem}
   .acoes .btn{padding:.75rem .5rem;font-size:.95rem}
   .enviar{margin-top:.3rem}
+  /* Lembrar clientes de amanhã (abre e fecha no toque) */
+  .lemb{margin-top:1rem;border:1px solid var(--line);border-radius:14px;background:var(--panel)}
+  .lemb.falta{border-color:var(--gold)}
+  .lemb summary{display:flex;align-items:center;gap:.6rem;padding:.9rem;min-height:56px;cursor:pointer;list-style:none;font-weight:700}
+  .lemb summary::-webkit-details-marker{display:none}
+  .lemb summary::after{content:"▾";color:var(--muted)}
+  .lemb[open] summary::after{content:"▴"}
+  .lemb summary small{display:block;color:var(--muted);font-weight:500;font-size:.85rem}
+  .lemb summary span{flex:1}
+  .lemb-corpo{padding:0 .9rem .5rem}
+  .lemb-item{border-top:1px solid var(--line);padding:.8rem 0}
+  .lemb-item .btn{margin-top:.6rem;padding:.85rem .5rem}
+  .lemb-ok{display:block;margin-top:.35rem;color:#4cd97b;font-weight:700;font-size:.95rem}
 </style>
 </head>
 <body>
@@ -81,6 +94,10 @@
       <span id="atualizado">Carregando…</span>
       <button type="button" id="recarregar">Atualizar</button>
     </div>
+    <details class="lemb" id="lembrar" hidden>
+      <summary><span>Lembrar clientes de amanhã<small id="lembrarResumo"></small></span></summary>
+      <div class="lemb-corpo" id="lembrarLista"></div>
+    </details>
     <div class="days" id="dias" role="group" aria-label="Dias"></div>
     <div class="resumo" id="resumo"></div>
     <div class="barra"><label><input type="checkbox" id="verTodos"> Mostrar cancelados e expirados</label></div>
