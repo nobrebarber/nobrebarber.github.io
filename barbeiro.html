@@ -22,8 +22,6 @@
   .erro{color:#ff8a80;font-size:.92rem;min-height:1.2em;margin:0}
   .barra{display:flex;align-items:center;gap:.6rem;justify-content:space-between;padding-top:1rem;color:var(--muted);font-size:.82rem}
   .barra button{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:.5rem .8rem;color:var(--fg);font-weight:600;cursor:pointer}
-  .barra label{display:flex;align-items:center;gap:.4rem;cursor:pointer}
-  .barra input{width:18px;height:18px;accent-color:var(--gold)}
   .days{margin-top:1rem}
   .resumo{margin-top:1rem;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:.45rem}
   .resumo div{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:.55rem .4rem;text-align:center}
@@ -54,7 +52,7 @@
   .acoes{display:grid;grid-template-columns:1fr 1fr;gap:.5rem;margin-top:.7rem}
   .acoes .btn{padding:.75rem .5rem;font-size:.95rem}
   .enviar{margin-top:.3rem}
-  /* Lembrar clientes de amanhã (abre e fecha no toque) */
+  /* Lembrar clientes do dia escolhido (abre e fecha no toque) */
   .lemb{margin-top:1rem;border:1px solid var(--line);border-radius:14px;background:var(--panel)}
   .lemb.falta{border-color:var(--gold)}
   .lemb summary{display:flex;align-items:center;gap:.6rem;padding:.9rem;min-height:56px;cursor:pointer;list-style:none;font-weight:700}
@@ -94,13 +92,12 @@
       <span id="atualizado">Carregando…</span>
       <button type="button" id="recarregar">Atualizar</button>
     </div>
-    <details class="lemb" id="lembrar" hidden>
-      <summary><span>Lembrar clientes de amanhã<small id="lembrarResumo"></small></span></summary>
-      <div class="lemb-corpo" id="lembrarLista"></div>
-    </details>
     <div class="days" id="dias" role="group" aria-label="Dias"></div>
     <div class="resumo" id="resumo"></div>
-    <div class="barra"><label><input type="checkbox" id="verTodos"> Mostrar cancelados e expirados</label></div>
+    <details class="lemb" id="lembrar" hidden>
+      <summary><span><b id="lembrarTitulo">Lembrar clientes</b><small id="lembrarResumo"></small></span></summary>
+      <div class="lemb-corpo" id="lembrarLista"></div>
+    </details>
     <div id="lista"></div>
   </section>
 </div>
@@ -109,6 +106,6 @@
 <div class="toast" id="toast" role="status"><i></i><span id="toastTxt"></span></div>
 
 <script src="config.js"></script>
-<script src="barbeiro.js?v=3"></script>
+<script src="barbeiro.js?v=4"></script>
 </body>
 </html>

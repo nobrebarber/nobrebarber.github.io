@@ -4,7 +4,8 @@
  *  Entra com o PIN. Mostra as reservas
  *  de cada dia separadas em Manhã / Tarde / Noite, com botões de
  *  Cancelar, WhatsApp do cliente e "Enviar lista do período".
- *  No topo, "Lembrar clientes de amanhã" (só quem está PAGO).
+ *  "Lembrar clientes" mostra quem está PAGO no dia escolhido.
+ *  Cancelados e expirados não aparecem aqui (continuam na planilha).
  *  Tudo que tem nome e telefone só vem do servidor com o PIN certo.
  * ============================================================ */
 (function () {
@@ -32,7 +33,6 @@
   var pin = lerPin();
   var dados = null;          // resposta do barbeiro_listar
   var diaSel = null;
-  var verTodos = false;
 
   // ---------- Utilidades ----------
   function esc(s) { return String(s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
@@ -102,15 +102,13 @@
       else { $('atualizado').textContent = 'Sem conexão. Toque em Atualizar.'; }
     });
   }
-  // Se hoje é dia de atendimento, abre nele. Senão, no primeiro dia.
+  // Abre em hoje ou no próximo dia de atendimento. Se todos já passaram, no último.
   function diaInicial(r) {
-    var agora = new Date(r.agora - 3 * 3600000);  // horário de Fortaleza (UTC-3)
-    var hoje = String(agora.getUTCDate()).padStart(2, '0') + '/' + String(agora.getUTCMonth() + 1).padStart(2, '0');
-    return r.dias.indexOf(hoje) >= 0 ? hoje : r.dias[0];
+    return r.dias.filter(function (d) { return diasAte(d) >= 0; })[0] || r.dias[r.dias.length - 1];
   }
 
   // ---------- Desenhar ----------
-  function doDia(d) { return dados.reservas.filter(function (r) { return r.dia === d && (verTodos || ativo(r)); }); }
+  function doDia(d) { return dados.reservas.filter(function (r) { return r.dia === d && ativo(r); }); }
 
   function render() {
     renderLembretes();
@@ -177,7 +175,7 @@
     return 'https://wa.me/?text=' + encodeURIComponent(linhas.join('\n'));
   }
 
-  // ---------- Lembrar clientes de amanhã ----------
+  // ---------- Lembrar clientes do dia escolhido ----------
   // Ao tocar, o WhatsApp abre e esta página vai pro fundo. Por isso a marcação fica guardada no
   // celular (lembSalvando) até a planilha confirmar; se a internet cair, tenta de novo depois.
   var KEY_LEMB = 'nobre-barbeiro-lembrados';
@@ -185,35 +183,36 @@
   try { lembSalvando = JSON.parse(localStorage.getItem(KEY_LEMB)) || {}; } catch (e) { }
   function guardarLemb() { try { localStorage.setItem(KEY_LEMB, JSON.stringify(lembSalvando)); } catch (e) { } }
 
-  // Só pra testar antes da véspera: barbeiro.html?teste=22-12 finge que amanhã é 22/12
-  var DIA_TESTE = (/[?&]teste=([0-9]{2})-([0-9]{2})/.exec(location.search) || []).slice(1).join('/');
-  function amanha() {   // '22/12', pelo relógio do servidor, no horário de Fortaleza (UTC-3)
-    if (DIA_TESTE) return DIA_TESTE;
-    var d = new Date(Date.now() + dados.relogio - 3 * 3600000 + 86400000);
-    return String(d.getUTCDate()).padStart(2, '0') + '/' + String(d.getUTCMonth() + 1).padStart(2, '0');
+  // Quantos dias faltam pra '22/12', pelo relógio do servidor, no horário de Fortaleza (UTC-3).
+  // 0 = hoje, 1 = amanhã, negativo = já passou.
+  function diasAte(dia) {
+    var p = dia.split('/'), agora = Date.now() + dados.relogio - 3 * 3600000;
+    return Date.UTC(ANO, Number(p[1]) - 1, Number(p[0])) / 86400000 - Math.floor(agora / 86400000);
   }
   function linkLembrete(r) {   // r.whats já vem da planilha com o 55 na frente
-    var msg = 'Oi, ' + r.nome + '! Lembrando do seu horário amanhã, ' + r.dia + ' às ' + r.horario + ', na Nobre Barber (' + r.servico + '). Qualquer coisa é só chamar aqui!';
+    var n = diasAte(r.dia), quando = n === 1 ? 'amanhã, ' : n === 0 ? 'hoje, ' : 'no dia ';
+    var msg = 'Oi, ' + r.nome + '! Lembrando do seu horário ' + quando + r.dia + ' às ' + r.horario + ', na Nobre Barber (' + r.servico + '). Qualquer coisa é só chamar aqui!';
     return 'https://wa.me/' + encodeURIComponent(r.whats) + '?text=' + encodeURIComponent(msg);
   }
   function renderLembretes() {
-    if (!dados || !$('lembrar')) return;
-    var dia = amanha();
+    if (!dados || !$('lembrarTitulo')) return;
+    var dia = diaSel, n0 = diasAte(dia);
+    $('lembrar').hidden = n0 < 0;   // dia que já passou não tem lembrete
+    if (n0 < 0) return;
     var lista = dados.reservas.filter(function (r) { return r.dia === dia && r.status === 'PAGO'; })
       .sort(function (a, b) { return minutos(a.horario) - minutos(b.horario); });
     function marcado(r) { return r.lembrado || lembFeito[r.id] || lembSalvando[r.id]; }
     var n = lista.filter(marcado).length;
-    if (DIA_TESTE && $('lembrar').hidden) $('lembrar').open = true;
-    $('lembrar').hidden = false;
+    $('lembrarTitulo').textContent = 'Lembrar clientes do dia ' + dia + (n0 === 1 ? ' (amanhã)' : n0 === 0 ? ' (hoje)' : '');
     $('lembrar').classList.toggle('falta', n < lista.length);
-    $('lembrarResumo').textContent = (DIA_TESTE ? 'TESTE · ' : '') + dia + ' · ' + (lista.length ? n + ' de ' + lista.length + (lista.length === 1 ? ' lembrado' : ' lembrados') : 'nenhum cliente');
+    $('lembrarResumo').textContent = lista.length ? n + ' de ' + lista.length + (lista.length === 1 ? ' lembrado' : ' lembrados') : 'Nenhum cliente ainda';
     $('lembrarLista').innerHTML = lista.map(function (r) {
       var ok = marcado(r);
       return '<div class="lemb-item"><div class="item-top"><span class="h">' + esc(r.horario) + '</span><span class="n">' + esc(r.nome) + '</span></div>' +
         '<div class="svcn">' + esc(r.servico) + '</div>' +
         (ok ? '<span class="lemb-ok">✓ Lembrado' + (lembSalvando[r.id] ? ' (salvando…)' : '') + '</span>' : '') +
         '<a class="btn ' + (ok ? 'ghost' : 'wa') + '" href="' + linkLembrete(r) + '" target="_blank" rel="noopener" data-lembrar="' + esc(r.id) + '">' + (ok ? 'Enviar de novo' : 'Lembrar no WhatsApp') + '</a></div>';
-    }).join('') || '<p class="vazio">Ninguém com sinal pago pra amanhã.</p>';
+    }).join('') || '<p class="vazio">Ninguém com sinal pago nesse dia.</p>';
   }
   function salvarLembrado(id) {
     if (lembEnviando[id]) return;
@@ -240,7 +239,6 @@
     var b = e.target.closest('.day'); if (!b) return;
     diaSel = b.dataset.dia; render();
   });
-  $('verTodos').addEventListener('change', function () { verTodos = this.checked; render(); });
   $('recarregar').addEventListener('click', function () { carregar(false); });
 
   // Cancelar: toca uma vez, aparece "Toque de novo"; segundo toque cancela.
