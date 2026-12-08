@@ -185,7 +185,10 @@
   try { lembSalvando = JSON.parse(localStorage.getItem(KEY_LEMB)) || {}; } catch (e) { }
   function guardarLemb() { try { localStorage.setItem(KEY_LEMB, JSON.stringify(lembSalvando)); } catch (e) { } }
 
+  // Só pra testar antes da véspera: barbeiro.html?teste=22-12 finge que amanhã é 22/12
+  var DIA_TESTE = (/[?&]teste=([0-9]{2})-([0-9]{2})/.exec(location.search) || []).slice(1).join('/');
   function amanha() {   // '22/12', pelo relógio do servidor, no horário de Fortaleza (UTC-3)
+    if (DIA_TESTE) return DIA_TESTE;
     var d = new Date(Date.now() + dados.relogio - 3 * 3600000 + 86400000);
     return String(d.getUTCDate()).padStart(2, '0') + '/' + String(d.getUTCMonth() + 1).padStart(2, '0');
   }
@@ -200,9 +203,10 @@
       .sort(function (a, b) { return minutos(a.horario) - minutos(b.horario); });
     function marcado(r) { return r.lembrado || lembFeito[r.id] || lembSalvando[r.id]; }
     var n = lista.filter(marcado).length;
+    if (DIA_TESTE && $('lembrar').hidden) $('lembrar').open = true;
     $('lembrar').hidden = false;
     $('lembrar').classList.toggle('falta', n < lista.length);
-    $('lembrarResumo').textContent = dia + ' · ' + (lista.length ? n + ' de ' + lista.length + (lista.length === 1 ? ' lembrado' : ' lembrados') : 'nenhum cliente');
+    $('lembrarResumo').textContent = (DIA_TESTE ? 'TESTE · ' : '') + dia + ' · ' + (lista.length ? n + ' de ' + lista.length + (lista.length === 1 ? ' lembrado' : ' lembrados') : 'nenhum cliente');
     $('lembrarLista').innerHTML = lista.map(function (r) {
       var ok = marcado(r);
       return '<div class="lemb-item"><div class="item-top"><span class="h">' + esc(r.horario) + '</span><span class="n">' + esc(r.nome) + '</span></div>' +
