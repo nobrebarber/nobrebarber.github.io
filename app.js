@@ -178,7 +178,12 @@
     if (d.reservando.indexOf(h) >= 0) return semResposta === dia + ' ' + h ? 'livre' : 'reservando';  // deixa tentar de novo
     return 'livre';
   }
-  function livres(dia) { return dados.horarios.filter(function (h) { return estadoHorario(dia, h) === 'livre'; }).length; }
+  // Horários do dia: o dia que fecha mais cedo (config.js ou servidor) perde os do fim
+  function horariosDoDia(dia) {
+    var d = diaDados(dia), lista = (d && d.horarios) || dados.horarios, fim = (CFG.ULTIMO_HORARIO_DIA || {})[dia];
+    return fim ? lista.filter(function (h) { return minutos(h) <= minutos(fim); }) : lista;
+  }
+  function livres(dia) { return horariosDoDia(dia).filter(function (h) { return estadoHorario(dia, h) === 'livre'; }).length; }
 
   function renderDias() {
     $('days').innerHTML = dados.dias.map(function (d) {
@@ -211,7 +216,7 @@
   function renderHorarios() {
     var h = '';
     PERIODOS.forEach(function (p) {
-      var lista = dados.horarios.filter(function (x) { var m = minutos(x); return m >= p[1] && m < p[2]; });
+      var lista = horariosDoDia(sel.dia).filter(function (x) { var m = minutos(x); return m >= p[1] && m < p[2]; });
       if (!lista.length) return;
       h += '<div class="period">' + p[0] + '</div><div class="slots">';
       lista.forEach(function (x) {

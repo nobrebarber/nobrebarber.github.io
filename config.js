@@ -9,4 +9,7 @@ var NOBRE_CONFIG = {
   // Plano B: WhatsApp do barbeiro usado só se a API nem responder
   // (normalmente o número vem do servidor). 55 + DDD + número.
   WHATSAPP_PLANO_B: '5585986050735',
+
+  // Dia que fecha mais cedo: 'dia': 'último horário'. Os horários depois disso somem do site.
+  ULTIMO_HORARIO_DIA: { '30/12': '17:50' },
 };
